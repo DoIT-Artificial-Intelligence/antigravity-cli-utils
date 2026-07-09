@@ -4,4 +4,4 @@
 
 [statusline.sh](.gemini/antigravity-cli/statusline.sh)
 
-!(Screenshot_2026-07-09_110535.png)
+![Status Line Screenshot](Screenshot_2026-07-09_110535.png)
