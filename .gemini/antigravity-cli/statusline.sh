@@ -58,6 +58,7 @@ NUM_COLOR="${FG_BRIGHT_WHITE}${B}"
   read -r QUOTA_5H_FRAC
   read -r QUOTA_5H_NAME
   read -r QUOTA_5H_RESET
+  read -r CYCLE_MODE
 } <<< "$(
   echo "$INPUT_JSON" | jq -r '
     (.agent_state // "idle"),
@@ -102,8 +103,14 @@ NUM_COLOR="${FG_BRIGHT_WHITE}${B}"
     | ($bymatch // $bydepleted) as $q
     | ($q.value.remaining_fraction // -1),
     ($q.key // ""),
-    ($q.value.reset_in_seconds // 0)
-  ' 2>/dev/null || printf "idle\n0\n\nfalse\n\n\nfalse\nfalse\n0\n0\n0\n\n\n80\n\n\n\n0\n0\n0\n0\n100\n-1\n\n0\n"
+    ($q.value.reset_in_seconds // 0),
+    # Execution mode (shift+tab cycles: default -> accept-edits -> plan). The
+    # statusLine payload field is .cycle_mode (json:"cycle_mode,omitempty" in the
+    # agy 1.1.x binary, sibling of conversation_id/task_count/used_percentage).
+    # It is omitted when unset, so treat empty as "default". This is NOT
+    # .execution_mode / .mode / .agent_mode — those fields do not exist.
+    (.cycle_mode // "default")
+  ' 2>/dev/null || printf "idle\n0\n\nfalse\n\n\nfalse\nfalse\n0\n0\n0\n\n\n80\n\n\n\n0\n0\n0\n0\n100\n-1\n\n0\ndefault\n"
 )"
 
 
@@ -134,6 +141,11 @@ if [ "$USE_NERD_FONTS" = "true" ]; then
   ICON_SB_NONET="󰴴"
   ICON_SB_OFF="󰦜"
 
+  # Execution mode icons (nf-md: magnify / check-decagram / clipboard-text)
+  ICON_MODE_PLAN="󰍉"
+  ICON_MODE_ACCEPT="󰄬"
+  ICON_MODE_DEFAULT="󰚔"
+
   # Dangerously-skip-permissions (YOLO) icon
   ICON_YOLO=""
 else
@@ -157,6 +169,11 @@ else
   ICON_SB_NET="📦"
   ICON_SB_NONET="📦🔒"
   ICON_SB_OFF="🚫"
+
+  # Execution mode icons
+  ICON_MODE_PLAN="📝"
+  ICON_MODE_ACCEPT="✅"
+  ICON_MODE_DEFAULT="🔍"
 
   ICON_YOLO="⚠"
 fi
@@ -339,7 +356,7 @@ visible_len() {
   local base_len=${#clean_str}
   
   # Count occurrences of Nerd Font icons or emojis
-  local only_icons="${clean_str//[^󰟷󰒙󰴴󰦜󱍏󱙺󰍪🟢💭⚙⚒⏳📁💡⎇💬📦🔒🚫📊📄🤖📋🪙⚠]/}"
+  local only_icons="${clean_str//[^󰍉󰄬󰚔󰟷󰒙󰴴󰦜󱍏󱙺󰍪🟢💭⚙⚒⏳📁💡⎇💬📦🔒🚫📊📄🤖📋🪙⚠📝✅🔍]/}"
   local icon_count=${#only_icons}
   
   echo $((base_len + icon_count * ICON_WIDTH_ADJUST))
@@ -365,6 +382,38 @@ if [ -r "$SANDBOX_LOG" ] \
    && grep -q 'dangerously-skip-permissions: auto-approving' "$SANDBOX_LOG" 2>/dev/null; then
   S="${FG_BRIGHT_RED}${B}${ICON_YOLO} YOLO${R}${DOT}${S}"
 fi
+
+
+# ─── Execution Mode Badge ────────────────────────────────────────────────────
+# agy exposes the shift+tab execution mode as .cycle_mode in the statusLine
+# payload. Values: "plan" (research/plan, no edits), "accept-edits" (auto-approve
+# file edits, prompt for commands), and "default"/empty (standard: review file
+# writes). The badge is only shown for the two non-default modes so it stands out
+# as a deliberate deviation; default shows nothing to avoid clutter.
+case "$CYCLE_MODE" in
+  plan)
+    MODE_WIDE="${FG_BRIGHT_BLUE}${B}${ICON_MODE_PLAN} PLAN${R}"
+    MODE_MED="${FG_BRIGHT_BLUE}${B}${ICON_MODE_PLAN} PLAN${R}"
+    MODE_NARROW="${FG_BRIGHT_BLUE}${B}${ICON_MODE_PLAN}${R}"
+    ;;
+  accept-edits)
+    MODE_WIDE="${FG_BRIGHT_YELLOW}${B}${ICON_MODE_ACCEPT} ACCEPT-EDITS${R}"
+    MODE_MED="${FG_BRIGHT_YELLOW}${B}${ICON_MODE_ACCEPT} ACCEPT${R}"
+    MODE_NARROW="${FG_BRIGHT_YELLOW}${B}${ICON_MODE_ACCEPT}${R}"
+    ;;
+  ""|default)
+    MODE_WIDE=""
+    MODE_MED=""
+    MODE_NARROW=""
+    ;;
+  *)
+    # Unknown/future mode: surface it verbatim rather than hiding it.
+    MODE_UP=$(echo "$CYCLE_MODE" | tr '[:lower:]' '[:upper:]')
+    MODE_WIDE="${FG_WHITE}${B}${ICON_MODE_DEFAULT} ${MODE_UP}${R}"
+    MODE_MED="${FG_WHITE}${B}${ICON_MODE_DEFAULT} ${MODE_UP}${R}"
+    MODE_NARROW="${FG_WHITE}${B}${ICON_MODE_DEFAULT}${R}"
+    ;;
+esac
 
 
 # ─── Dynamic Component Helpers ───────────────────────────────────────────────
@@ -610,10 +659,11 @@ QUOTA_NARROW=$(format_quota "narrow")
 
 
 # --- Assemble Single Row Layouts ---
-LINE1_WIDE=$(join_with_dot "$S" "$M_WIDE" "$DIR_WIDE" "$V_WIDE" "$CONV_WIDE")
+# Mode badge sits right after the state indicator (skipped when default/empty).
+LINE1_WIDE=$(join_with_dot "$S" "$MODE_WIDE" "$M_WIDE" "$DIR_WIDE" "$V_WIDE" "$CONV_WIDE")
 LINE2_WIDE=$(join_with_dot "$ART_WIDE" "$SUB_WIDE" "$BG_WIDE" "$SB_WIDE" "${CTX_BAR_WIDE}${TOK_DETAILS_WIDE}" "$QUOTA_WIDE")
 
-LINE1_MED=$(join_with_dot "$S" "$M_MED" "$DIR_MED" "$V_MED")
+LINE1_MED=$(join_with_dot "$S" "$MODE_MED" "$M_MED" "$DIR_MED" "$V_MED")
 LINE2_MED=$(join_with_dot "$ART_MED" "$SUB_MED" "$BG_MED" "$SB_MED" "${CTX_BAR_MED}${TOK_DETAILS_MED}" "$QUOTA_MED")
 
 
@@ -657,7 +707,7 @@ if [ "$COLS" -ge 135 ] && [ "$COLS" -ge $((LEN1_WIDE + LEN2_WIDE + MARGIN)) ]; t
 
 elif [ "$COLS" -ge 100 ]; then
   # 2. Double-Row Parallel Wide Layout: left parts left-aligned, right parts right-aligned (full details)
-  R1_LEFT=$(join_with_dot "$S" "$M_WIDE")
+  R1_LEFT=$(join_with_dot "$S" "$MODE_WIDE" "$M_WIDE")
   R1_RIGHT=$(join_with_dot "$ART_WIDE" "$SUB_WIDE" "$BG_WIDE" "$SB_WIDE")
   R2_LEFT=$(join_with_dot "$DIR_WIDE" "$V_WIDE" "$CONV_WIDE")
   R2_RIGHT=$(join_with_dot "${CTX_BAR_WIDE}${TOK_DETAILS_WIDE}" "$QUOTA_WIDE")
@@ -667,7 +717,7 @@ elif [ "$COLS" -ge 100 ]; then
 
 elif [ "$COLS" -ge 75 ]; then
   # 3. Double-Row Parallel Medium Layout: left parts left-aligned, right parts right-aligned (compact details)
-  R1_LEFT=$(join_with_dot "$S" "$M_MED")
+  R1_LEFT=$(join_with_dot "$S" "$MODE_MED" "$M_MED")
   R1_RIGHT=$(join_with_dot "$ART_MED" "$SUB_MED" "$BG_MED" "$SB_MED")
   R2_LEFT=$(join_with_dot "$DIR_MED" "$V_MED" "$CONV_MED")
   R2_RIGHT=$(join_with_dot "${CTX_BAR_MED}${TOK_DETAILS_MED}" "$QUOTA_MED")
@@ -677,7 +727,7 @@ elif [ "$COLS" -ge 75 ]; then
 
 elif [ "$COLS" -ge 50 ]; then
   # 4. Double-Row Parallel Narrow Layout: left parts left-aligned, right parts right-aligned (highly compact details)
-  R1_LEFT=$(join_with_dot "$S" "$M_NARROW")
+  R1_LEFT=$(join_with_dot "$S" "$MODE_NARROW" "$M_NARROW")
   R1_RIGHT=$(join_with_space "$ART_NARROW" "$SUB_NARROW" "$BG_NARROW" "$SB_NARROW")
   R2_LEFT=$(join_with_dot "$DIR_NARROW" "$V_NARROW")
   R2_RIGHT=$(join_with_dot "${CTX_BAR_NARROW}" "$QUOTA_NARROW")
@@ -692,6 +742,9 @@ else
     M_SHORT="${FG_GRAY} ╱ ${FG_BRIGHT_MAGENTA}${MODEL_CLEAN:0:8}${R}"
   fi
 
-  echo -e "${S}${M_SHORT}"
+  MODE_SHORT=""
+  [ -n "$MODE_NARROW" ] && MODE_SHORT=" ${MODE_NARROW}"
+
+  echo -e "${S}${MODE_SHORT}${M_SHORT}"
   echo -e "${CTX_BAR_NARROW}"
 fi
